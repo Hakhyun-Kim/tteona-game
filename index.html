@@ -1,7 +1,7 @@
 <!DOCTYPE html>
 <html lang="ko"><head><meta charset="utf-8">
 <title>떠나와 잔소리 괴물</title>
-<meta name="claude:search" content="A Korean arcade dodge game on a sunny meadow. Steer Tteona, a cartoon one-year-old baby, with arrow keys, WASD or a finger, avoid purple nagging monsters whose speech bubbles scold you, collect stars and survive with three hearts. Also known as an avoid-the-enemies or survival game.">
+<meta name="claude:search" content="A Korean arcade dodge game on a sunny meadow. Steer Tteona, a cartoon one-year-old baby, with arrow keys, WASD or a finger, and jump with the space bar or a button. Dodge or leap over purple nagging monsters whose speech bubbles scold you, and collect stars that make the baby grow and bring more monsters, with three hearts. Also known as an avoid-the-enemies or survival game.">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Jua&display=swap">
 <style>
@@ -18,21 +18,31 @@ canvas{position:fixed;inset:0;width:100%;height:100%;touch-action:none;display:b
 h1{word-break:keep-all;font-size:38px;line-height:1.1;margin:0 0 8px;font-weight:400}
 p{margin:0 0 16px;white-space:pre-line}
 button{font:26px Jua,"Malgun Gothic",sans-serif;color:#fff;background:#d6303a;border:0;border-radius:18px;padding:10px 36px;min-height:52px;box-shadow:0 5px 0 #941c25;cursor:pointer}
+#jump{position:fixed;right:max(20px,env(safe-area-inset-right));bottom:24px;width:96px;height:96px;padding:0;border-radius:50%;background:#2878b8;box-shadow:0 5px 0 #17507f;touch-action:none;user-select:none;-webkit-user-select:none}
+#jump[hidden]{display:none}
+button:disabled{opacity:.5}
 button:focus-visible{outline:4px solid #23351c;outline-offset:3px}
 </style></head><body>
 <canvas id="c"></canvas>
 <div id="hud"><span id="score">0점</span><span id="hearts">♥♥♥</span></div>
+<button id="jump" hidden>점프</button>
 <div id="panel"><div id="card"><h1 id="title">떠나와 잔소리 괴물</h1>
 <p id="msg">한 살 아기 떠나를 도와줘!
 잔소리 괴물은 피하고, 별은 모으자.
-화살표 키나 손가락으로 움직여.</p><button id="go">시작!</button></div></div>
+화살표 키나 손가락으로 움직이고,
+스페이스바나 점프 버튼으로 뛰어넘어!</p><button id="go">시작!</button></div></div>
 <script>
 {
 // ===== 여기 숫자를 바꾸면 게임이 달라져요 =====
 const RULES = {
   heroSpeed: 330,    // 주인공 빠르기
   enemySpeed: 120,   // 괴물 빠르기
-  enemyEvery: 1.0,   // 몇 초마다 괴물이 나올까
+  enemyEvery: 1.2,   // 처음에 몇 초마다 괴물이 나올까
+  moreEnemies: 0.15, // 별 하나마다 괴물이 얼마나 더 자주 나올까
+  grow: 1.08,        // 별 하나마다 떠나가 몇 배로 커질까
+  biggest: 58,       // 떠나가 가장 클 때 크기
+  jumpTime: 0.65,    // 점프해서 떠 있는 시간(초)
+  jumpHeight: 85,    // 점프 높이
   hearts: 3,         // 목숨
   starPoints: 10     // 별 하나의 점수
 };
@@ -42,7 +52,7 @@ const NAGS = ['빨리 자', '게임 그만해', '숙제해', '학원가', '일�
 
 const $ = id => document.getElementById(id), cv = $('c'), g = cv.getContext('2d');
 let W = 800, H = 600, S = 1, dpr = 1, flowers = [];
-let hero, enemies, stars, pops, score, hearts, time, nextEnemy, nextStar, safe, playing = false, target = null, last = 0, best = 0;
+let hero, enemies, stars, pops, score, eaten, hearts, time, nextEnemy, nextStar, safe, playing = false, target = null, last = 0, best = 0;
 const keys = {};
 try { best = +localStorage.getItem('dodge-best') || 0; } catch {}
 
@@ -55,9 +65,9 @@ function resize() {
   if (hero) { hero.x = Math.min(hero.x, W - 30); hero.y = Math.min(hero.y, H - 30); }
 }
 function reset() {
-  hero = {x: W / 2, y: H / 2, r: 24, dx: 0, dy: 0};
+  hero = {x: W / 2, y: H / 2, r: 24, size: 24, dx: 0, dy: 0, air: 0, rest: 0, z: 0};
   enemies = []; stars = []; pops = [];
-  score = 0; hearts = RULES.hearts; time = 0; nextEnemy = 0.8; nextStar = 0.5; safe = 0; target = null;
+  score = 0; eaten = 0; hearts = RULES.hearts; time = 0; nextEnemy = 0.8; nextStar = 0.5; safe = 0; target = null;
   hud();
 }
 function hud() {
@@ -71,6 +81,11 @@ function addEnemy() {
   const a = Math.atan2(hero.y - y, hero.x - x) + (Math.random() - .5) * .7;
   const v = RULES.enemySpeed * (.8 + Math.random() * .5) * (1 + time / 60);
   enemies.push({x, y, r, vx: Math.cos(a) * v, vy: Math.sin(a) * v, t: Math.random() * 6, say: NAGS[Math.floor(Math.random() * NAGS.length)]});
+}
+
+function jump() {
+  if (!playing || hero.air > 0 || hero.rest > 0) return;
+  hero.air = RULES.jumpTime; beep(250, 620, .22);
 }
 
 let ac;
@@ -92,19 +107,27 @@ function update(dt) {
   hero.x = Math.max(hero.r, Math.min(W - hero.r, hero.x + hero.dx * RULES.heroSpeed * dt));
   hero.y = Math.max(hero.r, Math.min(H - hero.r, hero.y + hero.dy * RULES.heroSpeed * dt));
 
-  if ((nextEnemy -= dt) < 0) { addEnemy(); nextEnemy = Math.max(.3, RULES.enemyEvery - time / 90); }
+  hero.r += (hero.size - hero.r) * Math.min(1, dt * 8);
+  hero.rest -= dt;
+  if (hero.air > 0 && (hero.air -= dt) <= 0) { hero.air = 0; hero.rest = .2; }
+  hero.z = Math.sin(hero.air / RULES.jumpTime * Math.PI) * RULES.jumpHeight;
+
+  if ((nextEnemy -= dt) < 0) { addEnemy(); nextEnemy = Math.max(.2, RULES.enemyEvery / (1 + eaten * RULES.moreEnemies)); }
   if ((nextStar -= dt) < 0) { if (stars.length < 3) stars.push({x: 50 + Math.random() * (W - 100), y: 80 + Math.random() * (H - 130)}); nextStar = 2; }
 
   for (const e of enemies) {
     e.x += e.vx * dt; e.y += e.vy * dt; e.t += dt * 6;
-    if (safe <= 0 && Math.hypot(e.x - hero.x, e.y - hero.y) < (e.r + hero.r) * .82) {
+    if (safe <= 0 && hero.z < 25 && Math.hypot(e.x - hero.x, e.y - hero.y) < (e.r + hero.r) * .82) {
       hearts--; safe = 1.6; pops.push({x: hero.x, y: hero.y, s: '으앙!', t: 1}); beep(300, 80, .35);
     }
   }
   enemies = enemies.filter(e => e.x > -80 && e.x < W + 80 && e.y > -80 && e.y < H + 80);
   stars = stars.filter(s => {
     if (Math.hypot(s.x - hero.x, s.y - hero.y) > hero.r + 20) return true;
-    score += RULES.starPoints; pops.push({x: s.x, y: s.y, s: '+' + RULES.starPoints, t: 1}); beep(600, 1200, .15);
+    score += RULES.starPoints; eaten++;
+    const full = hero.size >= RULES.biggest;
+    hero.size = Math.min(RULES.biggest, hero.size * RULES.grow);
+    pops.push({x: s.x, y: s.y, s: '+' + RULES.starPoints + (full ? '' : ' 쑥쑥!'), t: 1}); beep(600, 1200, .15);
   });
   pops = pops.filter(p => (p.t -= dt) > 0);
   hud();
@@ -116,7 +139,8 @@ function end() {
   if (record) { best = n; try { localStorage.setItem('dodge-best', n); } catch {} }
   $('title').textContent = n + '점!';
   $('msg').textContent = record ? '와, 새 기록이야!' : '최고 기록은 ' + best + '점이야. 한 번 더?';
-  $('go').textContent = '다시 하기'; $('panel').hidden = false; $('go').focus();
+  $('go').textContent = '다시 하기'; $('panel').hidden = false; $('jump').hidden = true;
+  $('go').disabled = true; setTimeout(() => { $('go').disabled = false; $('go').focus(); }, 700);
 }
 
 // ===== 그림 =====
@@ -126,7 +150,9 @@ function eyes(r, lx, ly) {
 }
 function drawHero(h) {
   const r = h.r, step = Math.sin(time * 14) * r * .14 * (h.dx || h.dy ? 1 : 0);
-  oval(0, r * 1.2, r * .85, r * .2, '#4f963866');
+  const far = 1 - h.z / 200;
+  oval(0, r * 1.2, r * .85 * far, r * .2 * far, '#3c7a2a77');
+  g.translate(0, -h.z);
   oval(-r * .3, r * 1.1 + step, r * .24, r * .17, '#f3b58c'); oval(r * .3, r * 1.1 - step, r * .24, r * .17, '#f3b58c');
   oval(-r * .68, r * .62 - step, r * .2, r * .17, '#ffd0ab'); oval(r * .68, r * .62 + step, r * .2, r * .17, '#ffd0ab');
   oval(0, r * .72, r * .6, r * .45, '#4aa8e0'); oval(0, r * .98, r * .5, r * .24, '#fff');
@@ -175,8 +201,10 @@ function draw() {
   for (let i = 0; i * 80 < H; i++) { g.fillStyle = i % 2 ? '#7ccb5c' : '#86d466'; g.fillRect(0, i * 80, W, 81); }
   for (const f of flowers) { for (let i = 0; i < 5; i++) oval(f.x + Math.cos(i * 1.257) * 4, f.y + Math.sin(i * 1.257) * 4, 3, 3, f.c); oval(f.x, f.y, 2.5, 2.5, '#e8912d'); }
   stars.forEach(s => at(s, drawStar));
-  if (safe <= 0 || Math.floor(safe * 10) % 2) at(hero, drawHero);
+  const showHero = safe <= 0 || Math.floor(safe * 10) % 2;
+  if (showHero && !hero.z) at(hero, drawHero);
   enemies.forEach(e => at(e, drawEnemy)); enemies.forEach(drawBubble);
+  if (showHero && hero.z) at(hero, drawHero);
   g.font = '28px Jua, "Malgun Gothic", sans-serif'; g.textAlign = 'center'; g.fillStyle = '#23351c';
   for (const p of pops) g.fillText(p.s, p.x, p.y - 30 - (1 - p.t) * 30);
 }
@@ -186,16 +214,19 @@ function loop(t) {
   draw(); requestAnimationFrame(loop);
 }
 
-addEventListener('keydown', e => { if (e.code.startsWith('Arrow')) e.preventDefault(); keys[e.code] = true; });
+addEventListener('keydown', e => { if (e.code.startsWith('Arrow')) e.preventDefault();
+  if (e.code === 'Space' && playing) { e.preventDefault(); if (!e.repeat) jump(); }
+  keys[e.code] = true; });
 addEventListener('keyup', e => { keys[e.code] = false; });
 addEventListener('blur', () => { for (const k in keys) keys[k] = false; });
 const point = e => { target = {x: e.clientX / S, y: e.clientY / S}; };
 cv.addEventListener('pointerdown', e => { cv.setPointerCapture(e.pointerId); point(e); });
 cv.addEventListener('pointermove', e => { if (target) point(e); });
 for (const n of ['pointerup', 'pointercancel']) cv.addEventListener(n, () => { target = null; });
+$('jump').addEventListener('pointerdown', e => { e.preventDefault(); jump(); });
 $('go').addEventListener('click', () => {
   try { ac = ac || new AudioContext(); ac.resume(); } catch {}
-  reset(); playing = true; $('panel').hidden = true; $('go').blur();
+  reset(); playing = true; $('panel').hidden = true; $('jump').hidden = false; $('go').blur();
 });
 addEventListener('resize', resize);
 resize(); reset();
