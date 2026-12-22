@@ -1,0 +1,206 @@
+<!DOCTYPE html>
+<html lang="ko"><head><meta charset="utf-8">
+<title>떠나와 잔소리 괴물</title>
+<meta name="claude:search" content="A Korean arcade dodge game on a sunny meadow. Steer Tteona, a cartoon one-year-old baby, with arrow keys, WASD or a finger, avoid purple nagging monsters whose speech bubbles scold you, collect stars and survive with three hearts. Also known as an avoid-the-enemies or survival game.">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Jua&display=swap">
+<style>
+*{box-sizing:border-box}
+:root{color-scheme:light}
+html,body{height:100%;margin:0;overflow:hidden;background:#7ccb5c;color:#23351c;font:18px/1.5 Jua,"Malgun Gothic",sans-serif}
+canvas{position:fixed;inset:0;width:100%;height:100%;touch-action:none;display:block}
+#hud{position:fixed;inset:12px 16px auto;display:flex;justify-content:space-between;gap:12px;font-size:24px;pointer-events:none}
+#hud span{background:#fffbe8;border-radius:16px;padding:4px 16px}
+#hearts{color:#e5383b}
+#panel{position:fixed;inset:0;display:grid;place-items:center;padding:16px}
+#panel[hidden]{display:none}
+#card{background:#fffbe8;border-radius:28px;padding:24px 28px;text-align:center;width:min(400px,100%);box-shadow:0 8px 0 #4f9638}
+h1{word-break:keep-all;font-size:38px;line-height:1.1;margin:0 0 8px;font-weight:400}
+p{margin:0 0 16px;white-space:pre-line}
+button{font:26px Jua,"Malgun Gothic",sans-serif;color:#fff;background:#d6303a;border:0;border-radius:18px;padding:10px 36px;min-height:52px;box-shadow:0 5px 0 #941c25;cursor:pointer}
+button:focus-visible{outline:4px solid #23351c;outline-offset:3px}
+</style></head><body>
+<canvas id="c"></canvas>
+<div id="hud"><span id="score">0점</span><span id="hearts">♥♥♥</span></div>
+<div id="panel"><div id="card"><h1 id="title">떠나와 잔소리 괴물</h1>
+<p id="msg">한 살 아기 떠나를 도와줘!
+잔소리 괴물은 피하고, 별은 모으자.
+화살표 키나 손가락으로 움직여.</p><button id="go">시작!</button></div></div>
+<script>
+{
+// ===== 여기 숫자를 바꾸면 게임이 달라져요 =====
+const RULES = {
+  heroSpeed: 330,    // 주인공 빠르기
+  enemySpeed: 120,   // 괴물 빠르기
+  enemyEvery: 1.0,   // 몇 초마다 괴물이 나올까
+  hearts: 3,         // 목숨
+  starPoints: 10     // 별 하나의 점수
+};
+
+// ===== 괴물이 하는 잔소리 =====
+const NAGS = ['빨리 자', '게임 그만해', '숙제해', '학원가', '일어나', '머리 말려', '로션 발라', '얼른 가'];
+
+const $ = id => document.getElementById(id), cv = $('c'), g = cv.getContext('2d');
+let W = 800, H = 600, S = 1, dpr = 1, flowers = [];
+let hero, enemies, stars, pops, score, hearts, time, nextEnemy, nextStar, safe, playing = false, target = null, last = 0, best = 0;
+const keys = {};
+try { best = +localStorage.getItem('dodge-best') || 0; } catch {}
+
+function resize() {
+  dpr = Math.min(devicePixelRatio || 1, 2);
+  S = Math.sqrt(innerWidth * innerHeight) / 700;
+  W = innerWidth / S; H = innerHeight / S;
+  cv.width = innerWidth * dpr; cv.height = innerHeight * dpr;
+  flowers = Array.from({length: 46}, (_, i) => ({x: (i * 0.618 % 1) * W, y: (i * 0.377 % 1) * H, c: ['#fff', '#ffd84d', '#ff9eb5'][i % 3]}));
+  if (hero) { hero.x = Math.min(hero.x, W - 30); hero.y = Math.min(hero.y, H - 30); }
+}
+function reset() {
+  hero = {x: W / 2, y: H / 2, r: 24, dx: 0, dy: 0};
+  enemies = []; stars = []; pops = [];
+  score = 0; hearts = RULES.hearts; time = 0; nextEnemy = 0.8; nextStar = 0.5; safe = 0; target = null;
+  hud();
+}
+function hud() {
+  $('score').textContent = Math.floor(score) + '점';
+  $('hearts').textContent = '♥'.repeat(hearts) + '♡'.repeat(RULES.hearts - hearts);
+}
+function addEnemy() {
+  const side = Math.floor(Math.random() * 4), r = 20 + Math.random() * 12;
+  const x = side === 0 ? -40 : side === 1 ? W + 40 : Math.random() * W;
+  const y = side === 2 ? -40 : side === 3 ? H + 40 : Math.random() * H;
+  const a = Math.atan2(hero.y - y, hero.x - x) + (Math.random() - .5) * .7;
+  const v = RULES.enemySpeed * (.8 + Math.random() * .5) * (1 + time / 60);
+  enemies.push({x, y, r, vx: Math.cos(a) * v, vy: Math.sin(a) * v, t: Math.random() * 6, say: NAGS[Math.floor(Math.random() * NAGS.length)]});
+}
+
+let ac;
+function beep(from, to, len) {
+  if (!ac) return;
+  const o = ac.createOscillator(), v = ac.createGain(), n = ac.currentTime;
+  o.type = 'triangle'; o.frequency.setValueAtTime(from, n); o.frequency.exponentialRampToValueAtTime(to, n + len);
+  v.gain.setValueAtTime(.12, n); v.gain.exponentialRampToValueAtTime(.001, n + len);
+  o.connect(v).connect(ac.destination); o.start(); o.stop(n + len);
+}
+
+function update(dt) {
+  time += dt; score += dt; safe -= dt;
+  let x = (keys.ArrowRight || keys.KeyD ? 1 : 0) - (keys.ArrowLeft || keys.KeyA ? 1 : 0);
+  let y = (keys.ArrowDown || keys.KeyS ? 1 : 0) - (keys.ArrowUp || keys.KeyW ? 1 : 0);
+  if (!x && !y && target) { x = target.x - hero.x; y = target.y - hero.y; if (Math.hypot(x, y) < 6) x = y = 0; }
+  const d = Math.hypot(x, y) || 1;
+  hero.dx = x / d; hero.dy = y / d;
+  hero.x = Math.max(hero.r, Math.min(W - hero.r, hero.x + hero.dx * RULES.heroSpeed * dt));
+  hero.y = Math.max(hero.r, Math.min(H - hero.r, hero.y + hero.dy * RULES.heroSpeed * dt));
+
+  if ((nextEnemy -= dt) < 0) { addEnemy(); nextEnemy = Math.max(.3, RULES.enemyEvery - time / 90); }
+  if ((nextStar -= dt) < 0) { if (stars.length < 3) stars.push({x: 50 + Math.random() * (W - 100), y: 80 + Math.random() * (H - 130)}); nextStar = 2; }
+
+  for (const e of enemies) {
+    e.x += e.vx * dt; e.y += e.vy * dt; e.t += dt * 6;
+    if (safe <= 0 && Math.hypot(e.x - hero.x, e.y - hero.y) < (e.r + hero.r) * .82) {
+      hearts--; safe = 1.6; pops.push({x: hero.x, y: hero.y, s: '으앙!', t: 1}); beep(300, 80, .35);
+    }
+  }
+  enemies = enemies.filter(e => e.x > -80 && e.x < W + 80 && e.y > -80 && e.y < H + 80);
+  stars = stars.filter(s => {
+    if (Math.hypot(s.x - hero.x, s.y - hero.y) > hero.r + 20) return true;
+    score += RULES.starPoints; pops.push({x: s.x, y: s.y, s: '+' + RULES.starPoints, t: 1}); beep(600, 1200, .15);
+  });
+  pops = pops.filter(p => (p.t -= dt) > 0);
+  hud();
+  if (hearts <= 0) end();
+}
+function end() {
+  playing = false;
+  const n = Math.floor(score), record = n > best;
+  if (record) { best = n; try { localStorage.setItem('dodge-best', n); } catch {} }
+  $('title').textContent = n + '점!';
+  $('msg').textContent = record ? '와, 새 기록이야!' : '최고 기록은 ' + best + '점이야. 한 번 더?';
+  $('go').textContent = '다시 하기'; $('panel').hidden = false; $('go').focus();
+}
+
+// ===== 그림 =====
+const oval = (x, y, a, b, c) => { g.fillStyle = c; g.beginPath(); g.ellipse(x, y, a, b, 0, 0, 7); g.fill(); };
+function eyes(r, lx, ly) {
+  for (const s of [-1, 1]) { oval(s * r * .36, -r * .15, r * .25, r * .3, '#fff'); oval(s * r * .36 + lx * r * .1, -r * .15 + ly * r * .12, r * .12, r * .16, '#222'); }
+}
+function drawHero(h) {
+  const r = h.r, step = Math.sin(time * 14) * r * .14 * (h.dx || h.dy ? 1 : 0);
+  oval(0, r * 1.2, r * .85, r * .2, '#4f963866');
+  oval(-r * .3, r * 1.1 + step, r * .24, r * .17, '#f3b58c'); oval(r * .3, r * 1.1 - step, r * .24, r * .17, '#f3b58c');
+  oval(-r * .68, r * .62 - step, r * .2, r * .17, '#ffd0ab'); oval(r * .68, r * .62 + step, r * .2, r * .17, '#ffd0ab');
+  oval(0, r * .72, r * .6, r * .45, '#4aa8e0'); oval(0, r * .98, r * .5, r * .24, '#fff');
+  oval(-r * .95, -r * .1, r * .18, r * .2, '#f3b58c'); oval(r * .95, -r * .1, r * .18, r * .2, '#f3b58c');
+  oval(0, -r * .15, r * .97, r * .86, '#f3b58c'); oval(-r * .05, -r * .2, r * .9, r * .8, '#ffd9b8');
+  g.strokeStyle = '#6b4226'; g.lineWidth = r * .13; g.lineCap = 'round';
+  g.beginPath(); g.moveTo(0, -r * .9); g.quadraticCurveTo(-r * .05, -r * 1.4, r * .25, -r * 1.25);
+  g.moveTo(-r * .05, -r * .9); g.quadraticCurveTo(-r * .3, -r * 1.2, -r * .4, -r * 1.1); g.stroke();
+  for (const s of [-1, 1]) {
+    oval(s * r * .36 + h.dx * r * .08, -r * .15 + h.dy * r * .08, r * .13, r * .17, '#2b1d14');
+    oval(s * r * .36 + h.dx * r * .08 - r * .04, -r * .21 + h.dy * r * .08, r * .045, r * .05, '#fff');
+    oval(s * r * .6, r * .13, r * .17, r * .11, '#ff9d94');
+  }
+  g.fillStyle = '#c94b4b'; g.beginPath(); g.arc(0, r * .15, r * .2, 0, Math.PI); g.fill();
+  g.fillStyle = '#fff'; g.fillRect(-r * .08, r * .15, r * .16, r * .08);
+}
+function drawBubble(e) {
+  g.font = '20px Jua, "Malgun Gothic", sans-serif'; g.textAlign = 'center';
+  const w = g.measureText(e.say).width + 22, up = e.y > 90;
+  const x = Math.max(w / 2 + 4, Math.min(W - w / 2 - 4, e.x)), y = up ? e.y - e.r * 1.35 - 26 : e.y + e.r * 1.2 + 26;
+  g.fillStyle = '#fff'; g.beginPath(); g.roundRect(x - w / 2, y - 17, w, 34, 14); g.fill();
+  const k = up ? 1 : -1;
+  g.beginPath(); g.moveTo(x - 7, y + 15 * k); g.lineTo(x + 7, y + 15 * k); g.lineTo(x, y + 26 * k); g.fill();
+  g.fillStyle = '#b3202c'; g.fillText(e.say, x, y + 7);
+}
+function drawEnemy(e) {
+  const r = e.r, w = Math.sin(e.t) * r * .1;
+  oval(0, r * 1.05, r * .9, r * .22, '#4f963866');
+  g.fillStyle = '#6a3fa0';
+  for (const s of [-1, 1]) { g.beginPath(); g.moveTo(s * r * .75, -r * .5); g.lineTo(s * r * .8, -r * 1.35); g.lineTo(s * r * .2, -r * .85); g.fill(); }
+  oval(0, w, r, r - w, '#6a3fa0'); oval(-r * .08, w - r * .08, r * .87, r * .85 - w, '#8e5bd0');
+  eyes(r, Math.sign(e.vx), Math.sign(e.vy));
+  const m = r * (.22 + .13 * Math.abs(Math.sin(e.t * 1.3)));
+  oval(0, r * .48, r * .46, m, '#2c1648'); oval(0, r * .48 + m * .5, r * .25, m * .4, '#ff6b81');
+  g.strokeStyle = '#2c1648'; g.lineWidth = r * .1; g.lineCap = 'round';
+  for (const s of [-1, 1]) { g.beginPath(); g.moveTo(s * r * .65, -r * .62); g.lineTo(s * r * .18, -r * .42); g.stroke(); }
+}
+function drawStar() {
+  g.beginPath();
+  for (let i = 0; i < 10; i++) { const a = i * Math.PI / 5 - Math.PI / 2, r = i % 2 ? 9 : 19; g.lineTo(Math.cos(a) * r, Math.sin(a) * r); }
+  g.closePath(); g.lineJoin = 'round'; g.lineWidth = 5; g.strokeStyle = '#e39a00'; g.stroke(); g.fillStyle = '#fff04d'; g.fill();
+}
+const at = (o, f) => { g.save(); g.translate(o.x, o.y); f(o); g.restore(); };
+function draw() {
+  g.setTransform(dpr * S, 0, 0, dpr * S, 0, 0);
+  for (let i = 0; i * 80 < H; i++) { g.fillStyle = i % 2 ? '#7ccb5c' : '#86d466'; g.fillRect(0, i * 80, W, 81); }
+  for (const f of flowers) { for (let i = 0; i < 5; i++) oval(f.x + Math.cos(i * 1.257) * 4, f.y + Math.sin(i * 1.257) * 4, 3, 3, f.c); oval(f.x, f.y, 2.5, 2.5, '#e8912d'); }
+  stars.forEach(s => at(s, drawStar));
+  if (safe <= 0 || Math.floor(safe * 10) % 2) at(hero, drawHero);
+  enemies.forEach(e => at(e, drawEnemy)); enemies.forEach(drawBubble);
+  g.font = '28px Jua, "Malgun Gothic", sans-serif'; g.textAlign = 'center'; g.fillStyle = '#23351c';
+  for (const p of pops) g.fillText(p.s, p.x, p.y - 30 - (1 - p.t) * 30);
+}
+function loop(t) {
+  const dt = Math.min((t - last) / 1000, .05); last = t;
+  if (playing) update(dt);
+  draw(); requestAnimationFrame(loop);
+}
+
+addEventListener('keydown', e => { if (e.code.startsWith('Arrow')) e.preventDefault(); keys[e.code] = true; });
+addEventListener('keyup', e => { keys[e.code] = false; });
+addEventListener('blur', () => { for (const k in keys) keys[k] = false; });
+const point = e => { target = {x: e.clientX / S, y: e.clientY / S}; };
+cv.addEventListener('pointerdown', e => { cv.setPointerCapture(e.pointerId); point(e); });
+cv.addEventListener('pointermove', e => { if (target) point(e); });
+for (const n of ['pointerup', 'pointercancel']) cv.addEventListener(n, () => { target = null; });
+$('go').addEventListener('click', () => {
+  try { ac = ac || new AudioContext(); ac.resume(); } catch {}
+  reset(); playing = true; $('panel').hidden = true; $('go').blur();
+});
+addEventListener('resize', resize);
+resize(); reset();
+enemies = [{x: W * .14, y: H * .3, r: 30, vx: 1, vy: 1, t: 1, say: NAGS[0]}, {x: W * .87, y: H * .65, r: 34, vx: -1, vy: -1, t: 2, say: NAGS[1]}];
+hero.y = H * .87; stars = [{x: W * .3, y: H * .87}];
+requestAnimationFrame(loop);
+}
+</script></body></html>
