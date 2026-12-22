@@ -1,7 +1,7 @@
 <!DOCTYPE html>
 <html lang="ko"><head><meta charset="utf-8">
 <title>떠나와 잔소리 괴물</title>
-<meta name="claude:search" content="A Korean arcade dodge game on a sunny meadow. Steer Tteona, a cartoon one-year-old baby, with arrow keys, WASD or a finger, and jump with the space bar or a button. Dodge or leap over purple nagging monsters whose speech bubbles scold you, and collect stars that make the baby grow and bring more monsters, with three hearts. Also known as an avoid-the-enemies or survival game.">
+<meta name="claude:search" content="A Korean arcade dodge game on a sunny meadow. Steer Tteona, a cartoon one-year-old baby, with arrow keys, WASD or a finger, and jump with the space bar or a button. Dodge or leap over purple nagging monsters whose speech bubbles scold you, and collect stars that make the baby grow and bring more monsters. Every ten stars freeze all monsters for ten seconds of star collecting. You have three hearts. Also known as an avoid-the-enemies or survival game.">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Jua&display=swap">
 <style>
@@ -12,6 +12,9 @@ canvas{position:fixed;inset:0;width:100%;height:100%;touch-action:none;display:b
 #hud{position:fixed;inset:12px 16px auto;display:flex;justify-content:space-between;gap:12px;font-size:24px;pointer-events:none}
 #hud span{background:#fffbe8;border-radius:16px;padding:4px 16px}
 #hearts{color:#e5383b}
+#power{color:#9a5b00}
+#hud .on{background:#ffe14d;color:#23351c}
+body{user-select:none;-webkit-user-select:none;-webkit-touch-callout:none;touch-action:manipulation}
 #panel{position:fixed;inset:0;display:grid;place-items:center;padding:16px}
 #panel[hidden]{display:none}
 #card{background:#fffbe8;border-radius:28px;padding:24px 28px;text-align:center;width:min(400px,100%);box-shadow:0 8px 0 #4f9638}
@@ -22,15 +25,18 @@ button{font:26px Jua,"Malgun Gothic",sans-serif;color:#fff;background:#d6303a;bo
 #jump[hidden]{display:none}
 button:disabled{opacity:.5}
 button:focus-visible{outline:4px solid #23351c;outline-offset:3px}
+@media(max-width:480px){#hud{font-size:20px;gap:6px}#hud span{padding:4px 12px}h1{font-size:32px}#card{padding:20px 16px}}
+@media(max-height:480px){#card{padding:12px 20px;width:min(520px,100%)}h1{font-size:28px;margin-bottom:4px}p{font-size:16px;line-height:1.35;margin-bottom:10px}button{min-height:46px;padding:6px 32px}#jump{bottom:16px;width:84px;height:84px}}
 </style></head><body>
 <canvas id="c"></canvas>
-<div id="hud"><span id="score">0점</span><span id="hearts">♥♥♥</span></div>
+<div id="hud"><span id="score">0점</span><span id="power">★ 0/10</span><span id="hearts">♥♥♥</span></div>
 <button id="jump" hidden>점프</button>
 <div id="panel"><div id="card"><h1 id="title">떠나와 잔소리 괴물</h1>
 <p id="msg">한 살 아기 떠나를 도와줘!
 잔소리 괴물은 피하고, 별은 모으자.
 화살표 키나 손가락으로 움직이고,
-스페이스바나 점프 버튼으로 뛰어넘어!</p><button id="go">시작!</button></div></div>
+스페이스바나 점프 버튼으로 뛰어넘어.
+별 10개를 모으면 슈퍼파워!</p><button id="go">시작!</button></div></div>
 <script>
 {
 // ===== 여기 숫자를 바꾸면 게임이 달라져요 =====
@@ -41,6 +47,8 @@ const RULES = {
   moreEnemies: 0.15, // 별 하나마다 괴물이 얼마나 더 자주 나올까
   grow: 1.08,        // 별 하나마다 떠나가 몇 배로 커질까
   biggest: 58,       // 떠나가 가장 클 때 크기
+  powerStars: 10,    // 별 몇 개를 모으면 슈퍼파워가 될까
+  powerTime: 10,     // 슈퍼파워 시간(초)
   jumpTime: 0.65,    // 점프해서 떠 있는 시간(초)
   jumpHeight: 85,    // 점프 높이
   hearts: 3,         // 목숨
@@ -52,7 +60,7 @@ const NAGS = ['빨리 자', '게임 그만해', '숙제해', '학원가', '일�
 
 const $ = id => document.getElementById(id), cv = $('c'), g = cv.getContext('2d');
 let W = 800, H = 600, S = 1, dpr = 1, flowers = [];
-let hero, enemies, stars, pops, score, eaten, hearts, time, nextEnemy, nextStar, safe, playing = false, target = null, last = 0, best = 0;
+let hero, enemies, stars, pops, score, eaten, gauge, power, stick = null, hearts, time, nextEnemy, nextStar, safe, playing = false, target = null, last = 0, best = 0;
 const keys = {};
 try { best = +localStorage.getItem('dodge-best') || 0; } catch {}
 
@@ -67,12 +75,20 @@ function resize() {
 function reset() {
   hero = {x: W / 2, y: H / 2, r: 24, size: 24, dx: 0, dy: 0, air: 0, rest: 0, z: 0};
   enemies = []; stars = []; pops = [];
-  score = 0; eaten = 0; hearts = RULES.hearts; time = 0; nextEnemy = 0.8; nextStar = 0.5; safe = 0; target = null;
+  score = 0; eaten = 0; gauge = 0; power = 0; hearts = RULES.hearts; time = 0; nextEnemy = 0.8; nextStar = 0.5; safe = 0; target = null;
   hud();
 }
 function hud() {
   $('score').textContent = Math.floor(score) + '점';
+  $('power').textContent = power > 0 ? '슈퍼파워 ' + Math.ceil(power) : '★ ' + gauge + '/' + RULES.powerStars;
+  $('power').className = power > 0 ? 'on' : '';
   $('hearts').textContent = '♥'.repeat(hearts) + '♡'.repeat(RULES.hearts - hearts);
+}
+function addStar() {
+  let x, y;
+  do { x = 40 + Math.random() * (W - 80); y = 90 + Math.random() * (H - 135); }
+  while (x > W - 140 / S && y > H - 140 / S); // 점프 버튼 밑에는 안 나와요
+  stars.push({x, y});
 }
 function addEnemy() {
   const side = Math.floor(Math.random() * 4), r = 20 + Math.random() * 12;
@@ -101,6 +117,7 @@ function update(dt) {
   time += dt; score += dt; safe -= dt;
   let x = (keys.ArrowRight || keys.KeyD ? 1 : 0) - (keys.ArrowLeft || keys.KeyA ? 1 : 0);
   let y = (keys.ArrowDown || keys.KeyS ? 1 : 0) - (keys.ArrowUp || keys.KeyW ? 1 : 0);
+  if (!x && !y && stick) { x = stick.dx; y = stick.dy; if (Math.hypot(x, y) < 8) x = y = 0; }
   if (!x && !y && target) { x = target.x - hero.x; y = target.y - hero.y; if (Math.hypot(x, y) < 6) x = y = 0; }
   const d = Math.hypot(x, y) || 1;
   hero.dx = x / d; hero.dy = y / d;
@@ -112,10 +129,13 @@ function update(dt) {
   if (hero.air > 0 && (hero.air -= dt) <= 0) { hero.air = 0; hero.rest = .2; }
   hero.z = Math.sin(hero.air / RULES.jumpTime * Math.PI) * RULES.jumpHeight;
 
-  if ((nextEnemy -= dt) < 0) { addEnemy(); nextEnemy = Math.max(.2, RULES.enemyEvery / (1 + eaten * RULES.moreEnemies)); }
-  if ((nextStar -= dt) < 0) { if (stars.length < 3) stars.push({x: 50 + Math.random() * (W - 100), y: 80 + Math.random() * (H - 130)}); nextStar = 2; }
+  if (power > 0 && (power -= dt) <= 0) { power = 0; safe = 1; stars = stars.slice(0, 3); beep(700, 250, .3); }
+  const frozen = power > 0;
+  if (!frozen && (nextEnemy -= dt) < 0) { addEnemy(); nextEnemy = Math.max(.2, RULES.enemyEvery / (1 + eaten * RULES.moreEnemies)); }
+  if ((nextStar -= dt) < 0) { if (stars.length < (frozen ? 14 : 3)) addStar(); nextStar = frozen ? .3 : 2; }
 
   for (const e of enemies) {
+    if (frozen) continue;
     e.x += e.vx * dt; e.y += e.vy * dt; e.t += dt * 6;
     if (safe <= 0 && hero.z < 25 && Math.hypot(e.x - hero.x, e.y - hero.y) < (e.r + hero.r) * .82) {
       hearts--; safe = 1.6; pops.push({x: hero.x, y: hero.y, s: '으앙!', t: 1}); beep(300, 80, .35);
@@ -124,10 +144,17 @@ function update(dt) {
   enemies = enemies.filter(e => e.x > -80 && e.x < W + 80 && e.y > -80 && e.y < H + 80);
   stars = stars.filter(s => {
     if (Math.hypot(s.x - hero.x, s.y - hero.y) > hero.r + 20) return true;
-    score += RULES.starPoints; eaten++;
-    const full = hero.size >= RULES.biggest;
-    hero.size = Math.min(RULES.biggest, hero.size * RULES.grow);
-    pops.push({x: s.x, y: s.y, s: '+' + RULES.starPoints + (full ? '' : ' 쑥쑥!'), t: 1}); beep(600, 1200, .15);
+    score += RULES.starPoints;
+    const big = Math.min(RULES.biggest, Math.min(W, H) * .1), full = hero.size >= big;
+    if (!frozen) { // 슈퍼파워 때 먹은 별은 점수와 성장만 줘요
+      eaten++;
+      if (++gauge >= RULES.powerStars && power <= 0) {
+        gauge = 0; power = RULES.powerTime; nextStar = 0;
+        pops.push({x: W / 2, y: H / 2, s: '슈퍼파워!', t: 1.6, big: true}); beep(400, 1600, .6);
+      }
+    }
+    hero.size = Math.min(big, hero.size * RULES.grow);
+    pops.push({x: s.x, y: s.y - hero.r, s: '+' + RULES.starPoints + (full ? '' : ' 쑥쑥!'), t: 1}); beep(600, 1200, .15);
   });
   pops = pops.filter(p => (p.t -= dt) > 0);
   hud();
@@ -149,6 +176,11 @@ function eyes(r, lx, ly) {
   for (const s of [-1, 1]) { oval(s * r * .36, -r * .15, r * .25, r * .3, '#fff'); oval(s * r * .36 + lx * r * .1, -r * .15 + ly * r * .12, r * .12, r * .16, '#222'); }
 }
 function drawHero(h) {
+  if (power > 0) {
+    g.fillStyle = '#fff04daa'; g.beginPath();
+    for (let i = 0; i < 24; i++) { const a = i * Math.PI / 12 + time * 2, q = h.r * (i % 2 ? 1.35 : 1.8); g.lineTo(Math.cos(a) * q, Math.sin(a) * q - h.z); }
+    g.fill();
+  }
   const r = h.r, step = Math.sin(time * 14) * r * .14 * (h.dx || h.dy ? 1 : 0);
   const far = 1 - h.z / 200;
   oval(0, r * 1.2, r * .85 * far, r * .2 * far, '#3c7a2a77');
@@ -170,6 +202,7 @@ function drawHero(h) {
   g.fillStyle = '#fff'; g.fillRect(-r * .08, r * .15, r * .16, r * .08);
 }
 function drawBubble(e) {
+  if (power > 0) return;
   g.font = '20px Jua, "Malgun Gothic", sans-serif'; g.textAlign = 'center';
   const w = g.measureText(e.say).width + 22, up = e.y > 90;
   const x = Math.max(w / 2 + 4, Math.min(W - w / 2 - 4, e.x)), y = up ? e.y - e.r * 1.35 - 26 : e.y + e.r * 1.2 + 26;
@@ -179,11 +212,13 @@ function drawBubble(e) {
   g.fillStyle = '#b3202c'; g.fillText(e.say, x, y + 7);
 }
 function drawEnemy(e) {
+  const ice = power > 0 && !(power < 2 && Math.floor(power * 6) % 2);
+  const dark = ice ? '#4a9cc9' : '#6a3fa0', light = ice ? '#a5e0f7' : '#8e5bd0';
   const r = e.r, w = Math.sin(e.t) * r * .1;
   oval(0, r * 1.05, r * .9, r * .22, '#4f963866');
-  g.fillStyle = '#6a3fa0';
+  g.fillStyle = dark;
   for (const s of [-1, 1]) { g.beginPath(); g.moveTo(s * r * .75, -r * .5); g.lineTo(s * r * .8, -r * 1.35); g.lineTo(s * r * .2, -r * .85); g.fill(); }
-  oval(0, w, r, r - w, '#6a3fa0'); oval(-r * .08, w - r * .08, r * .87, r * .85 - w, '#8e5bd0');
+  oval(0, w, r, r - w, dark); oval(-r * .08, w - r * .08, r * .87, r * .85 - w, light);
   eyes(r, Math.sign(e.vx), Math.sign(e.vy));
   const m = r * (.22 + .13 * Math.abs(Math.sin(e.t * 1.3)));
   oval(0, r * .48, r * .46, m, '#2c1648'); oval(0, r * .48 + m * .5, r * .25, m * .4, '#ff6b81');
@@ -202,11 +237,16 @@ function draw() {
   for (const f of flowers) { for (let i = 0; i < 5; i++) oval(f.x + Math.cos(i * 1.257) * 4, f.y + Math.sin(i * 1.257) * 4, 3, 3, f.c); oval(f.x, f.y, 2.5, 2.5, '#e8912d'); }
   stars.forEach(s => at(s, drawStar));
   const showHero = safe <= 0 || Math.floor(safe * 10) % 2;
-  if (showHero && !hero.z) at(hero, drawHero);
+  if (showHero && !hero.z && !(power > 0)) at(hero, drawHero);
   enemies.forEach(e => at(e, drawEnemy)); enemies.forEach(drawBubble);
-  if (showHero && hero.z) at(hero, drawHero);
+  if (showHero && (hero.z || power > 0)) at(hero, drawHero);
   g.font = '28px Jua, "Malgun Gothic", sans-serif'; g.textAlign = 'center'; g.fillStyle = '#23351c';
-  for (const p of pops) g.fillText(p.s, p.x, p.y - 30 - (1 - p.t) * 30);
+  for (const p of pops) {
+    g.font = (p.big ? 64 : 28) + 'px Jua, "Malgun Gothic", sans-serif';
+    if (p.big) { g.lineWidth = 12; g.lineJoin = 'round'; g.strokeStyle = '#fffbe8'; g.strokeText(p.s, p.x, p.y - 30 - (1 - p.t) * 30); }
+    g.fillText(p.s, p.x, p.y - 30 - (1 - p.t) * 30);
+  }
+  if (stick) { oval(stick.x, stick.y, 60, 60, '#ffffff55'); const d = Math.max(1, Math.hypot(stick.dx, stick.dy) / 42); oval(stick.x + stick.dx / d, stick.y + stick.dy / d, 28, 28, '#ffffffcc'); }
 }
 function loop(t) {
   const dt = Math.min((t - last) / 1000, .05); last = t;
@@ -220,9 +260,19 @@ addEventListener('keydown', e => { if (e.code.startsWith('Arrow')) e.preventDefa
 addEventListener('keyup', e => { keys[e.code] = false; });
 addEventListener('blur', () => { for (const k in keys) keys[k] = false; });
 const point = e => { target = {x: e.clientX / S, y: e.clientY / S}; };
-cv.addEventListener('pointerdown', e => { cv.setPointerCapture(e.pointerId); point(e); });
-cv.addEventListener('pointermove', e => { if (target) point(e); });
-for (const n of ['pointerup', 'pointercancel']) cv.addEventListener(n, () => { target = null; });
+// 손가락: 누른 곳이 조이스틱이 돼요. 마우스: 누른 곳으로 떠나가 가요.
+cv.addEventListener('pointerdown', e => {
+  if (stick) return;
+  cv.setPointerCapture(e.pointerId);
+  if (e.pointerType === 'mouse') point(e);
+  else stick = {id: e.pointerId, x: e.clientX / S, y: e.clientY / S, dx: 0, dy: 0};
+});
+cv.addEventListener('pointermove', e => {
+  if (stick && e.pointerId === stick.id) { stick.dx = e.clientX / S - stick.x; stick.dy = e.clientY / S - stick.y; }
+  else if (target) point(e);
+});
+for (const n of ['pointerup', 'pointercancel']) cv.addEventListener(n, e => { target = null; if (stick && e.pointerId === stick.id) stick = null; });
+document.addEventListener('contextmenu', e => e.preventDefault());
 $('jump').addEventListener('pointerdown', e => { e.preventDefault(); jump(); });
 $('go').addEventListener('click', () => {
   try { ac = ac || new AudioContext(); ac.resume(); } catch {}
